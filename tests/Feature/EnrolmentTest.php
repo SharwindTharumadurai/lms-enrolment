@@ -109,4 +109,74 @@ class EnrolmentTest extends TestCase
             'user_id' => $studentA->id,
         ]);
     }
+
+    public function test_guest_cannot_enrol_or_cancel_an_enrolment(): void
+    {
+        $owner = User::factory()->create(['role' => 'student']);
+        $course = Course::create(['title' => 'Course', 'description' => 'Desc']);
+        $enrolment = Enrolment::create(['user_id' => $owner->id, 'course_id' => $course->id, 'status' => 'enrolled']);
+
+        $this->post(route('enrolments.store', $course))->assertRedirect('/login');
+        $this->delete(route('enrolments.destroy', $enrolment))->assertRedirect('/login');
+
+        $this->assertDatabaseCount('enrolments', 1);
+        $this->assertModelExists($enrolment);
+    }
+
+    public function test_enrolment_list_only_shows_the_current_students_enrolments(): void
+    {
+        $studentA = User::factory()->create(['role' => 'student']);
+        $studentB = User::factory()->create(['role' => 'student']);
+        $courseA = Course::create(['title' => 'Course Only A Takes', 'description' => 'Desc']);
+        $courseB = Course::create(['title' => 'Course Only B Takes', 'description' => 'Desc']);
+        Enrolment::create(['user_id' => $studentA->id, 'course_id' => $courseA->id, 'status' => 'enrolled']);
+        Enrolment::create(['user_id' => $studentB->id, 'course_id' => $courseB->id, 'status' => 'enrolled']);
+
+        $this->actingAs($studentB)
+            ->get(route('enrolments.index'))
+            ->assertOk()
+            ->assertSee('Course Only B Takes')
+            ->assertDontSee('Course Only A Takes');
+    }
+
+    public function test_enrolment_ignores_a_user_id_supplied_in_the_request(): void
+    {
+        $studentA = User::factory()->create(['role' => 'student']);
+        $studentB = User::factory()->create(['role' => 'student']);
+        $course = Course::create(['title' => 'Course', 'description' => 'Desc']);
+
+        $this->actingAs($studentB)
+            ->post(route('enrolments.store', $course), ['user_id' => $studentA->id, 'status' => 'completed']);
+
+        $this->assertDatabaseMissing('enrolments', ['user_id' => $studentA->id]);
+        $this->assertDatabaseHas('enrolments', ['user_id' => $studentB->id, 'course_id' => $course->id, 'status' => 'enrolled']);
+    }
+
+    public function test_student_with_unverified_email_cannot_enrol(): void
+    {
+        $student = User::factory()->unverified()->create(['role' => 'student']);
+        $course = Course::create(['title' => 'Course', 'description' => 'Desc']);
+
+        $this->actingAs($student)
+            ->post(route('enrolments.store', $course))
+            ->assertRedirect(route('verification.notice'));
+
+        $this->assertDatabaseMissing('enrolments', ['user_id' => $student->id]);
+    }
+
+    public function test_enrolment_endpoint_is_rate_limited(): void
+    {
+        $student = User::factory()->create(['role' => 'student']);
+
+        for ($attempt = 1; $attempt <= 60; $attempt++) {
+            $course = Course::create(['title' => "Course {$attempt}", 'description' => 'Desc']);
+            $this->actingAs($student)->post(route('enrolments.store', $course));
+        }
+
+        $extraCourse = Course::create(['title' => 'Course 61', 'description' => 'Desc']);
+
+        $this->actingAs($student)
+            ->post(route('enrolments.store', $extraCourse))
+            ->assertTooManyRequests();
+    }
 }
